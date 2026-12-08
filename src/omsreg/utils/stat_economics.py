@@ -23,7 +23,7 @@ omsreg.utils._shared.stat_economics_report.
 
 Примеры запуска:
     omsreg-econ data/0091_016.dbf
-    omsreg-econ data/0091_016.dbf --day-kotd 10,15,12
+    omsreg-econ data/0091_016.dbf --day-depts 61
 """
 
 from __future__ import annotations
@@ -38,24 +38,25 @@ from typing import NamedTuple
 from omsreg.core import DbfTable, JobError, as_float, as_int, resolve_dbf_path, setup_job_logging
 from omsreg.core.cli import run_or_exit
 from omsreg.utils._shared.stat_common import (
-    DAY_KOTD_DEFAULT,
+    DAY_DEPTS_DEFAULT,
     DAY_TYPE,
     ISHOD_NAMES,
     ROUND_TYPE,
-    add_kotd_args,
+    Dept,
+    add_dept_args,
     classify_type,
     ksg_profile,
     ksg_title,
     normalize_fields,
-    parse_day_kotd,
-    resolve_kotd_names,
+    parse_depts,
+    resolve_dept_names,
 )
 
 log = logging.getLogger("omsreg.utils.stat_economics")
 
 # имена полей DBF по умолчанию (можно переопределить в интерфейсе/через run_economics)
 ECON_FIELDS = {
-    "kotd": "KOTD", "kmkb": "KMKB", "stoim": "STOIM", "fact": "FACT", "ishod": "ISHOD",
+    "kotd": "KOTD", "nom": "NOM", "kmkb": "KMKB", "stoim": "STOIM", "fact": "FACT", "ishod": "ISHOD",
     "gruppa": "GRUPPA", "koef_z": "KOEF_Z", "koef_up": "KOEF_UP", "koef_pr": "KOEF_PR",
 }
 
@@ -128,7 +129,7 @@ def ksg_prefix(gruppa: str) -> str:
 
 # Базовую ставку (БС) подписываем КОДОМ КСГ (st…/ds…), а НЕ «круглосуточный/дневной»:
 # по данным ставку определяет префикс кода группы, а тип стационара в отчёте считается по
-# отделению (KOTD) — эти классификации расходятся, поэтому слова здесь были бы неверны.
+# отделению (KOTD/NOM) — эти классификации расходятся, поэтому слова здесь были бы неверны.
 PREFIX_LABEL = {"st": "st… (круглосуточные КСГ)", "ds": "ds… (дневные КСГ)"}
 
 
@@ -150,13 +151,15 @@ def koef_counts(cases, key, reverse=False):
 
 # ----------------------------- сбор данных -----------------------------
 
-def collect(table: DbfTable, day_kotd, fields=None):
+def collect(table: DbfTable, day_depts, fields=None):
     """Собирает случаи со стоимостными полями. Возвращает (список dict-ов, deleted, доступные поля)."""
     f = normalize_fields(ECON_FIELDS, fields)
     if not table.has_field(f["stoim"]):
         have = ", ".join(fld.name for fld in table.fields)
         raise ValueError(f"в файле нет поля стоимости {f['stoim']} (есть: {have})")
     avail = {k: (f[k] if table.has_field(f[k]) else None) for k in f}
+    if avail["kotd"] and not avail["nom"]:
+        log.warning("в файле нет поля %s — отделения различаются только по %s", f["nom"], f["kotd"])
 
     cases, deleted = [], 0
     for rec in table.records:
@@ -168,13 +171,14 @@ def collect(table: DbfTable, day_kotd, fields=None):
             return table.value(rec, avail[key]) if avail[key] else ""
 
         stoim = as_float(val("stoim")) or 0.0
-        kotd = as_int(val("kotd")) if avail["kotd"] else None
+        dept = Dept(as_int(val("kotd")) if avail["kotd"] else None,
+                    as_int(val("nom")) if avail["nom"] else None)
         fact = as_float(val("fact")) if avail["fact"] else None
         ishod = as_int(val("ishod")) if avail["ishod"] else None
         kpr = as_float(val("koef_pr")) if avail["koef_pr"] else None
         cases.append({
-            "type": classify_type(kotd, day_kotd),
-            "kotd": kotd, "fact": fact, "kmkb": val("kmkb") or "(без МКБ)",
+            "type": classify_type(dept, day_depts),
+            "dept": dept, "fact": fact, "kmkb": val("kmkb") or "(без МКБ)",
             "ishod": ishod, "gruppa": val("gruppa").strip(),
             "kz": as_float(val("koef_z")) if avail["koef_z"] else None,
             "kup": as_float(val("koef_up")) if avail["koef_up"] else None,
@@ -233,16 +237,16 @@ def type_rows(cases):
 
 
 def dept_rows(cases):
-    """Агрегаты по отделениям (KOTD). Сгруппированы по типу стационара, внутри — по доходности койки."""
+    """Агрегаты по отделениям (KOTD/NOM). Сгруппированы по типу стационара, внутри — по доходности койки."""
     by = defaultdict(list)
     for c in cases:
-        by[c["kotd"]].append(c)
+        by[c["dept"]].append(c)
     rows = []
-    for kotd, cs in by.items():
+    for dept, cs in by.items():
         s = sum(c["stoim"] for c in cs)
         full = sum(1 for c in cs if not c["interrupted"])
         rows.append({
-            "kotd": kotd, "type": cs[0]["type"], "n": len(cs), "sum": s, "avg": s / len(cs),
+            "dept": dept, "type": cs[0]["type"], "n": len(cs), "sum": s, "avg": s / len(cs),
             "days": _avg([c["fact"] for c in cs]), "per_day": _per_day(s, cs),
             "full_pct": full / len(cs) * 100, "under": sum(c["underpaid"] for c in cs),
         })
@@ -356,9 +360,13 @@ def cause_breakdown(cases, groups_with_full) -> list:
 
 # ----------------------------- запуск -----------------------------
 
-def run_economics(target, day_kotd=DAY_KOTD_DEFAULT, fields=None, kotd_names=None,
+def run_economics(target, day_depts=DAY_DEPTS_DEFAULT, fields=None, dept_names=None,
                   extra_handlers=None, console=True) -> dict:
-    """Строит экономический отчёт стационара (.txt/.html рядом с DBF). -> dict с путями и итогами."""
+    """Строит экономический отчёт стационара (.txt/.html рядом с DBF). -> dict с путями и итогами.
+
+    day_depts — отделения дневного стационара строкой «61, 23/1» (см. parse_depts);
+    dept_names — словарь названий отделений {Dept: название}; None -> встроенный DEPT_NAMES.
+    """
     from omsreg.utils._shared.stat_economics_report import build_html, build_report
 
     path = resolve_dbf_path(target)
@@ -368,11 +376,11 @@ def run_economics(target, day_kotd=DAY_KOTD_DEFAULT, fields=None, kotd_names=Non
     setup_job_logging(log, log_path, extra_handlers, console)
 
     log.info("Файл: %s", path)
-    day_kotd_set = parse_day_kotd(day_kotd)
+    day_set = parse_depts(day_depts)
     try:
         table = DbfTable(path)
         log.info("Записей в файле: %d", table.nrec)
-        cases, deleted, avail = collect(table, day_kotd_set, fields)
+        cases, deleted, avail = collect(table, day_set, fields)
     except ValueError as e:
         log.error("%s", e)
         raise JobError(str(e)) from e
@@ -382,11 +390,11 @@ def run_economics(target, day_kotd=DAY_KOTD_DEFAULT, fields=None, kotd_names=Non
         log.warning("нет полей: %s — соответствующие разделы сокращены", ", ".join(missing))
 
     log.info("Считаю экономику…")
-    text = "\n".join(build_report(path, cases, deleted, avail, kotd_names))
+    text = "\n".join(build_report(path, cases, deleted, avail, dept_names))
     txt_path = base.with_suffix(".txt")
     html_path = base.with_suffix(".html")
     txt_path.write_text(text + "\n", encoding="utf-8")
-    html_path.write_text(build_html(path, cases, deleted, avail, kotd_names), encoding="utf-8")
+    html_path.write_text(build_html(path, cases, deleted, avail, dept_names), encoding="utf-8")
     log.info("Готово. Файлы: %s, %s", txt_path.name, html_path.name)
 
     return {"text": text, "txt_path": txt_path, "html_path": html_path, "log_path": log_path,
@@ -398,10 +406,10 @@ def main() -> None:  # noqa: D103 - назначение утилиты в Argum
     parser = argparse.ArgumentParser(
         description="Экономика и эффективность стационара по DBF (доходность койки, разбор недооплаты, КСГ).")
     parser.add_argument("dbf", help="DBF-файл или папка с одним DBF")
-    add_kotd_args(parser)
+    add_dept_args(parser)
     args = parser.parse_args()
-    res = run_or_exit(lambda: run_economics(args.dbf, args.day_kotd,
-                                            kotd_names=resolve_kotd_names(args)), log)
+    res = run_or_exit(lambda: run_economics(args.dbf, args.day_depts,
+                                            dept_names=resolve_dept_names(args)), log)
     print(res["text"])
     print()
     print(f"Отчёт сохранён:      {res['txt_path']}")

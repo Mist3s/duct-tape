@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from omsreg.core import money
 from omsreg.gui.plugin_fields import (
-    DAY_KOTD_DEFAULT,
-    day_kotd_param,
+    DAY_DEPTS_DEFAULT,
+    day_depts_param,
     dbf_field_param,
-    kotd_names_param,
+    dept_names_param,
     target_param,
 )
 from omsreg.gui.spec import ActionSpec, JobResult, ParamSpec, RunContext, UtilitySpec
-from omsreg.utils import parse_kotd_names
+from omsreg.utils import parse_dept_names
 from omsreg.utils import stat_economics as econ
 
 _EF = econ.ECON_FIELDS
@@ -20,8 +20,8 @@ _EF = econ.ECON_FIELDS
 def _run(ctx: RunContext) -> JobResult:
     p = ctx.params
     fields = {k: p[f"field_{k}"] for k in _EF if f"field_{k}" in p}
-    kotd_names = parse_kotd_names(p.get("kotd_names", ""))
-    res = econ.run_economics(p["target"], p["day_kotd"] or DAY_KOTD_DEFAULT, fields, kotd_names,
+    dept_names = parse_dept_names(p.get("dept_names", ""))
+    res = econ.run_economics(p["target"], p["day_depts"] or DAY_DEPTS_DEFAULT, fields, dept_names,
                              extra_handlers=[ctx.log_handler], console=False)
     return JobResult(
         summary=(f"Готово. Случаев: {res['cases']}, оплачено {money(res['total'])} ₽, "
@@ -47,11 +47,12 @@ SPEC = UtilitySpec(
     ),
     params=(
         target_param(),
-        day_kotd_param(),
-        kotd_names_param(),
+        day_depts_param(),
+        dept_names_param(),
         _fld("stoim", "Стоимость (STOIM):"),
         _fld("fact", "Койко-дни (FACT):"),
         _fld("kotd", "Отделение (KOTD):"),
+        _fld("nom", "Номер отд. (NOM):"),
         _fld("ishod", "Исход (ISHOD):"),
         _fld("gruppa", "КСГ (GRUPPA):"),
         _fld("koef_z", "KOEF_Z:"),

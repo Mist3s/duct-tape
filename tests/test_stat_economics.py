@@ -20,7 +20,7 @@ from omsreg.utils.stat_economics import (
     underpaid,
 )
 
-ECON_FIELDS = [("KOTD", 2), ("KMKB", 6), ("STOIM", 10), ("FACT", 3), ("ISHOD", 2),
+ECON_FIELDS = [("KOTD", 2), ("NOM", 3), ("KMKB", 6), ("STOIM", 10), ("FACT", 3), ("ISHOD", 2),
                ("GRUPPA", 10), ("KOEF_Z", 8), ("KOEF_UP", 8), ("KOEF_PR", 6)]
 
 
@@ -77,12 +77,12 @@ def test_cause_breakdown_recoverable_is_machine_readable():
 
 def test_economics_report(make_dbf, tmp_path):
     rows = [
-        ("27", "I11.9", "30000.00", "10", "1", "st27.005", "0.90000", "1.00000", "1.0"),   # полный
-        ("61", "G93.4", "9000.00", "2", "1", "st61.001", "0.90000", "1.00000", "0.3"),      # прерван
-        ("10", "A00", "15000.00", "8", "1", "ds15.001", "0.70000", "0.90000", "1.0"),       # дневной
+        ("27", "5", "I11.9", "30000.00", "10", "1", "st27.005", "0.90000", "1.00000", "1.0"),  # полный
+        ("10", "3", "G93.4", "9000.00", "2", "1", "st61.001", "0.90000", "1.00000", "0.3"),    # прерван
+        ("61", "10", "A00", "15000.00", "8", "1", "ds15.001", "0.70000", "0.90000", "1.0"),    # дневной
     ]
     dbf = make_dbf(tmp_path / "e.dbf", ECON_FIELDS, rows)
-    res = run_economics(str(dbf), "10", console=False)
+    res = run_economics(str(dbf), "61", console=False)
 
     assert res["cases"] == 3
     assert res["total"] == pytest.approx(54000)
@@ -95,7 +95,9 @@ def test_economics_report(make_dbf, tmp_path):
     assert "МЕТОДИКА" in txt                           # пояснения вынесены в конец
     assert "КСГ:" in txt                               # расшифровка КСГ примерами диагнозов
     assert "21 000" in txt                             # упущенная выручка
-    assert "27 — Терапевтическое" in txt               # название отделения из KOTD_NAMES
+    assert "27/5 — Терапевтическое" in txt             # название отделения из DEPT_NAMES
+    assert "дневные — 61/10;" in txt                    # дневной стационар — KOTD 61, по паре KOTD/NOM
+    assert "10/3 — Неврологическое" in txt              # KOTD 10 — круглосуточная неврология
     assert "КАК ФОРМИРУЕТСЯ ОПЛАТА СЛУЧАЯ" in txt       # расшифровка формулы оплаты
     assert "вес КСГ" in txt and "тариф полн" in txt     # базовая стоимость и вес в блоке КСГ
     assert "попр.коэф." in txt                          # поправочный коэффициент отдельным столбцом
@@ -117,10 +119,10 @@ def test_economics_report(make_dbf, tmp_path):
 def test_txt_and_html_cut_tables_alike(make_dbf, tmp_path):
     # таблицы обрезаются одинаково в .txt и .html: обе формы берут одну именованную константу
     groups = SHORT_KSG_LIMIT + 5
-    rows = [("27", "I11.9", f"{1000 + i * 100}.00", "1", "1", f"st27.{i:03d}",
+    rows = [("27", "5", "I11.9", f"{1000 + i * 100}.00", "1", "1", f"st27.{i:03d}",
              "0.90000", "1.00000", "0.5") for i in range(groups)]
     dbf = make_dbf(tmp_path / "many.dbf", ECON_FIELDS, rows)
-    res = run_economics(str(dbf), "10", console=False)
+    res = run_economics(str(dbf), "61", console=False)
     codes = [f"st27.{i:03d}" for i in range(groups)]
 
     txt_short = _between(res["text"], f"Короткие случаи (1–{SHORT_CASE_DAYS}", "ИТОГО")
@@ -155,7 +157,7 @@ def test_economics_without_coefficients(make_dbf, tmp_path):
     # только базовые поля — отчёт всё равно строится (разделы по коэффициентам сокращаются)
     rows = [("27", "30000.00", "10"), ("27", "20000.00", "8")]
     dbf = make_dbf(tmp_path / "e.dbf", [("KOTD", 2), ("STOIM", 10), ("FACT", 3)], rows)
-    res = run_economics(str(dbf), "10", console=False)
+    res = run_economics(str(dbf), "61", console=False)
     assert res["cases"] == 2
     assert res["underpaid"] == 0                      # нет KOEF_PR — прерванность не считается
     assert "КАК ОТРАБОТАЛИ ОТДЕЛЕНИЯ" in res["text"]
@@ -164,4 +166,4 @@ def test_economics_without_coefficients(make_dbf, tmp_path):
 def test_economics_missing_stoim_raises(make_dbf, tmp_path):
     dbf = make_dbf(tmp_path / "bad.dbf", [("KOTD", 2)], [("27",)])
     with pytest.raises(JobError):
-        run_economics(str(dbf), "10", console=False)
+        run_economics(str(dbf), "61", console=False)

@@ -1,13 +1,14 @@
 """Общий словарь домена «стационар» для отчётных утилит stacionar и economics.
 
 Справочники (типы стационара, исходы, названия отделений, наименования групп КСГ),
-описание случая лечения (Case), классификация случая по отделению, группировка
-случаев по признаку, разбор связанных настроек и повторяющиеся аргументы командной
-строки. Тянет только omsreg.core и данные ksg_catalog, tkinter нет.
+отделение (Dept — пара KOTD/NOM), описание случая лечения (Case), классификация
+случая по отделению, группировка случаев по признаку, разбор связанных настроек и
+повторяющиеся аргументы командной строки. Тянет только omsreg.core и данные ksg_catalog, tkinter нет.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import NamedTuple
 
@@ -28,46 +29,72 @@ ISHOD_NAMES = {
 DAY_TYPE = "Дневной стационар"
 ROUND_TYPE = "Круглосуточный стационар"
 
-# Коды отделений дневного стационара по умолчанию — ЕДИНЫЙ источник истины для всех
-# слоёв: аргумент --day-kotd, значения по умолчанию у run_stat/run_economics и поле
-# вкладки в интерфейсе. Значение доменное, поэтому живёт здесь, а не в слое GUI.
-DAY_KOTD_DEFAULT = "10,15,12"
 
-# Названия отделений по коду KOTD — значение по умолчанию. Коды специфичны для
-# учреждения, поэтому названия настраиваются (поле в интерфейсе / --kotd-names /
-# аргумент kotd_names у run_*); этот словарь берётся, если ничего не задано.
-KOTD_NAMES = {
-    10: "Мусоргского",
-    12: "ВОП",
-    15: "Сельма",
-    23: "Пульмонологическое",
-    27: "Терапевтическое",
-    61: "Неврологическое",
+class Dept(NamedTuple):
+    """Отделение стационара — пара кодов из полей DBF KOTD и NOM.
+
+    Одного KOTD мало: под KOTD 61 в реестре лежат три разных дневных стационара,
+    различает их только NOM. nom=None — «любой NOM этого KOTD»: так задаются
+    правила на весь KOTD (61 — весь дневной стационар) и так выглядит отделение
+    из файла без поля NOM.
+    """
+
+    kotd: int | None
+    nom: int | None = None
+
+    @property
+    def code(self) -> str:
+        """Код для отчёта: '61/15', '61' (без NOM) или '?' (KOTD пуст)."""
+        if self.kotd is None:
+            return "?"
+        return str(self.kotd) if self.nom is None else f"{self.kotd}/{self.nom}"
+
+    def sort_key(self) -> tuple:
+        """Ключ сортировки: по KOTD, затем по NOM; пустые коды — в конце."""
+        return (self.kotd is None, self.kotd or 0, self.nom is None, self.nom or 0)
+
+
+# Отделения дневного стационара по умолчанию — ЕДИНЫЙ источник истины для всех
+# слоёв: аргумент --day-depts, значения по умолчанию у run_stat/run_economics и поле
+# вкладки в интерфейсе. KOTD 61 — весь дневной стационар (Сельма, Мусоргского, ВОП).
+DAY_DEPTS_DEFAULT = "61"
+
+# Названия отделений по паре KOTD/NOM — значение по умолчанию. Коды специфичны для
+# учреждения, поэтому названия настраиваются (поле в интерфейсе / --dept-names /
+# аргумент dept_names у run_*); этот словарь берётся, если ничего не задано.
+DEPT_NAMES = {
+    Dept(61, 15): "Сельма",
+    Dept(61, 10): "Мусоргского",
+    Dept(61, 12): "ВОП",
+    Dept(10, 3): "Неврологическое",
+    Dept(27, 5): "Терапевтическое",
+    Dept(23, 1): "Пульмонологическое",
 }
 
 
 class Case(NamedTuple):
     """Один случай лечения — то, что утилиты читают из записи DBF стационара.
 
-    Поля названы по именам полей DBF; st_type вычисляется из kotd функцией
-    classify_type. Обращение по имени (c.stoim), а не по номеру в кортеже:
-    вставка нового поля не ломает молча читателей.
+    Поля названы по именам полей DBF; dept собирается из KOTD и NOM, st_type
+    вычисляется из dept функцией classify_type. Обращение по имени (c.stoim), а
+    не по номеру в кортеже: вставка нового поля не ломает молча читателей.
     """
 
     st_type: str          # тип стационара: DAY_TYPE или ROUND_TYPE
-    kotd: int | None      # код отделения (KOTD); None, если поле пустое
+    dept: Dept            # отделение (KOTD/NOM); пустые коды — None внутри Dept
     kmkb: str             # код МКБ (KMKB) или «(без кода МКБ)»
     ishod: int | None     # код исхода (ISHOD); None, если поле пустое
     stoim: float          # стоимость случая (STOIM), 0.0 при пустом поле
     fact: float | None    # койко-дни (FACT); None, если поля нет в файле
 
 
-def classify_type(kotd, day_kotd) -> str:
-    """Тип стационара по коду отделения.
+def classify_type(dept: Dept, day_depts) -> str:
+    """Тип стационара по отделению.
 
-    Дневной, если kotd входит в day_kotd, иначе круглосуточный.
+    Дневной, если в day_depts есть само отделение (пара KOTD/NOM) или весь его
+    KOTD (Dept(kotd) без NOM), иначе круглосуточный.
     """
-    return DAY_TYPE if kotd in day_kotd else ROUND_TYPE
+    return DAY_TYPE if dept in day_depts or Dept(dept.kotd) in day_depts else ROUND_TYPE
 
 
 def group_by(cases, key) -> dict:
@@ -94,34 +121,55 @@ def normalize_fields(defaults: dict, overrides=None) -> dict:
     return f
 
 
-def parse_day_kotd(day_kotd_str) -> set:
-    """Разбирает список кодов дневного стационара '10,15;12' -> {10, 15, 12}."""
-    try:
-        return {int(x) for x in str(day_kotd_str).replace(";", ",").split(",") if x.strip()}
-    except ValueError as e:
-        raise JobError(f"Некорректный список кодов дневного стационара: {day_kotd_str}") from e
+def parse_dept(s) -> Dept | None:
+    """Разбирает код отделения: '61/15', '61 15', '61-15' -> Dept(61, 15); '61' -> Dept(61).
 
-
-def parse_kotd_names(s) -> dict:
-    """Разбирает строку настроек «код=название» в словарь {int(код): название}.
-
-    Пары разделяются ';' или переводом строки; пустое и некорректное игнорируется.
+    None, если строка не похожа на код (пустая, буквы, больше двух чисел).
     """
-    names: dict[int, str] = {}
+    parts = re.split(r"\s*[/.\-]\s*|\s+", str(s).strip())
+    if not 1 <= len(parts) <= 2 or not all(p.isdigit() for p in parts):
+        return None
+    return Dept(*map(int, parts))
+
+
+def parse_depts(depts_str) -> set:
+    """Разбирает список отделений дневного стационара '61, 23/1' -> {Dept(61), Dept(23, 1)}.
+
+    Элементы разделяются ',' или ';'; элемент — KOTD (весь KOTD) или KOTD/NOM.
+    """
+    out = set()
+    for item in str(depts_str).replace(";", ",").split(","):
+        if not item.strip():
+            continue
+        dept = parse_dept(item)
+        if dept is None:
+            raise JobError(f"Некорректный список отделений дневного стационара: {depts_str} "
+                           f"(ожидается KOTD или KOTD/NOM через запятую, например 61, 23/1)")
+        out.add(dept)
+    return out
+
+
+def parse_dept_names(s) -> dict:
+    """Разбирает строку настроек «KOTD/NOM=название» в словарь {Dept: название}.
+
+    Пары разделяются ';' или переводом строки; ключ без NOM ('61=…') — название на
+    весь KOTD. Пустое и некорректное игнорируется.
+    """
+    names: dict[Dept, str] = {}
     for part in str(s or "").replace("\n", ";").split(";"):
         part = part.strip()
         if not part or "=" not in part:
             continue
         k, v = part.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if k.isdigit() and v:
-            names[int(k)] = v
+        dept, v = parse_dept(k), v.strip()
+        if dept is not None and v:
+            names[dept] = v
     return names
 
 
-def format_kotd_names(names: dict) -> str:
-    """Обратное к parse_kotd_names: словарь -> «код=название; код=название»."""
-    return "; ".join(f"{k}={v}" for k, v in sorted(names.items()))
+def format_dept_names(names: dict) -> str:
+    """Обратное к parse_dept_names: словарь -> «KOTD/NOM=название; …»."""
+    return "; ".join(f"{d.code}={v}" for d, v in sorted(names.items(), key=lambda kv: kv[0].sort_key()))
 
 
 def ishod_name(code) -> str:
@@ -131,15 +179,17 @@ def ishod_name(code) -> str:
     return f"{code} — {ISHOD_NAMES.get(code, 'неизвестный исход')}"
 
 
-def kotd_name(code, names=None) -> str:
-    """Код отделения с названием, если оно известно: '27 — Терапевтическое'.
+def dept_name(dept: Dept, names=None) -> str:
+    """Код отделения с названием, если оно известно: '27/5 — Терапевтическое'.
 
-    names — словарь {код: название}; по умолчанию берётся встроенный KOTD_NAMES.
+    names — словарь {Dept: название}; по умолчанию берётся встроенный DEPT_NAMES.
+    Сначала ищется точная пара KOTD/NOM, затем название на весь KOTD.
     """
-    if code is None:
+    if dept.kotd is None:
         return "?"
-    name = (KOTD_NAMES if names is None else names).get(code)
-    return f"{code} — {name}" if name else str(code)
+    names = DEPT_NAMES if names is None else names
+    name = names.get(dept) or names.get(Dept(dept.kotd))
+    return f"{dept.code} — {name}" if name else dept.code
 
 
 def _ksg_lookup(code) -> tuple[str, str]:
@@ -164,16 +214,16 @@ def ksg_profile(code) -> str:
 
 # --- повторяющиеся аргументы командной строки ---
 
-def add_kotd_args(parser) -> None:
-    """Добавляет к парсеру общие для отчётных утилит --day-kotd и --kotd-names."""
-    parser.add_argument("--day-kotd", default=DAY_KOTD_DEFAULT,
-                        help="коды отделений дневного стационара через запятую "
-                             f"(по умолчанию {DAY_KOTD_DEFAULT})")
-    parser.add_argument("--kotd-names", default=None,
-                        help="названия отделений: «23=Пульмонологическое; 27=Терапевтическое» "
+def add_dept_args(parser) -> None:
+    """Добавляет к парсеру общие для отчётных утилит --day-depts и --dept-names."""
+    parser.add_argument("--day-depts", default=DAY_DEPTS_DEFAULT,
+                        help="отделения дневного стационара через запятую: KOTD (весь KOTD) "
+                             f"или KOTD/NOM (по умолчанию {DAY_DEPTS_DEFAULT})")
+    parser.add_argument("--dept-names", default=None,
+                        help="названия отделений: «10/3=Неврологическое; 27/5=Терапевтическое» "
                              "(по умолчанию встроенные)")
 
 
-def resolve_kotd_names(args):
-    """Разбирает --kotd-names в словарь; None, если аргумент не задан."""
-    return parse_kotd_names(args.kotd_names) if args.kotd_names else None
+def resolve_dept_names(args):
+    """Разбирает --dept-names в словарь; None, если аргумент не задан."""
+    return parse_dept_names(args.dept_names) if args.dept_names else None

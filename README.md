@@ -73,8 +73,8 @@ python -m omsreg
 ```bash
 omsreg remove-talons re_gb3 --dry-run
 omsreg remove-codes  re_gb3 коды.txt
-omsreg stat          uu/0091_016.dbf --day-kotd 10,15,12
-omsreg econ          uu/0091_016.dbf --day-kotd 10,15,12
+omsreg stat          uu/0091_016.dbf --day-depts 61
+omsreg econ          uu/0091_016.dbf --day-depts 61
 omsreg deaths        "Отчет по умершим (новый).xls"
 
 # отдельные команды (устанавливаются вместе с пакетом):

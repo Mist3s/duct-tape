@@ -21,9 +21,10 @@ from omsreg.core.report_html import bar, page, tile
 from omsreg.utils._shared.stat_common import (
     DAY_TYPE,
     ROUND_TYPE,
+    Dept,
+    dept_name,
     group_by,
     ishod_name,
-    kotd_name,
 )
 
 # разделители текстовой формы: рамка разделов и линейки главных таблиц
@@ -92,8 +93,8 @@ class TypeStat(NamedTuple):
 
     cases: list           # случаи этого типа в порядке чтения DBF
     total: float          # сумма STOIM по типу
-    kotds: list           # коды отделений по возрастанию, без None
-    by_kotd: dict         # код отделения -> случаи
+    depts: list           # отделения (Dept) по возрастанию кодов, без пустого KOTD
+    by_dept: dict         # отделение (Dept) -> случаи
     by_kmkb: dict         # код МКБ -> случаи
 
 
@@ -105,7 +106,7 @@ class StatView(NamedTuple):
     total_sum: float      # сумма STOIM по всем случаям
     total_fact: float     # койко-дней (FACT); 0, если поля нет в файле
     by_type: dict         # тип стационара -> TypeStat, только непустые типы
-    by_kotd: dict         # (тип стационара, код отделения) -> случаи
+    by_dept: dict         # (тип стационара, отделение Dept) -> случаи
     by_ishod: dict        # код исхода -> случаи (весь файл)
 
 
@@ -134,8 +135,8 @@ def prepare(cases, has_fact) -> StatView:
         by_type[st] = TypeStat(
             cases=cs,
             total=_total(cs),
-            kotds=sorted({c.kotd for c in cs if c.kotd is not None}),
-            by_kotd=group_by(cs, lambda c: c.kotd),
+            depts=sorted({c.dept for c in cs if c.dept.kotd is not None}, key=Dept.sort_key),
+            by_dept=group_by(cs, lambda c: c.dept),
             by_kmkb=group_by(cs, lambda c: c.kmkb),
         )
     return StatView(
@@ -144,7 +145,7 @@ def prepare(cases, has_fact) -> StatView:
         total_sum=_total(cases),
         total_fact=sum(c.fact for c in cases if c.fact) if has_fact else 0,
         by_type=by_type,
-        by_kotd=group_by(cases, lambda c: (c.st_type, c.kotd)),
+        by_dept=group_by(cases, lambda c: (c.st_type, c.dept)),
         by_ishod=_by_ishod(cases),
     )
 
@@ -176,14 +177,14 @@ def _type_cases(view: StatView, st: str) -> tuple:
     return (t.cases, t.total) if t else ([], 0)
 
 
-def _day_list(day_kotd) -> str:
-    """Коды отделений дневного стационара по возрастанию, через запятую."""
-    return ", ".join(str(k) for k in sorted(day_kotd))
+def _dept_codes(depts) -> str:
+    """Коды отделений (KOTD или KOTD/NOM) по возрастанию, через запятую."""
+    return ", ".join(d.code for d in sorted(depts, key=Dept.sort_key))
 
 
 # --- текстовая форма: по функции на раздел, каждая возвращает список строк ---
 
-def _txt_head(dbf_path, deleted, day_kotd, total_in_file) -> list:
+def _txt_head(dbf_path, deleted, day_depts, total_in_file) -> list:
     """Шапка отчёта: файл, время, сколько записей и где граница дневного стационара."""
     return [
         _RULE,
@@ -191,7 +192,7 @@ def _txt_head(dbf_path, deleted, day_kotd, total_in_file) -> list:
         f"Сформировано: {report_stamp()}",
         f"Записей в файле: {total_in_file}"
         + (f", помечено удалёнными и исключено: {deleted}" if deleted else ""),
-        f"Дневной стационар — коды отделений (KOTD): {_day_list(day_kotd)}; "
+        f"Дневной стационар — отделения (KOTD/NOM): {_dept_codes(day_depts)}; "
         f"круглосуточный — все остальные",
         _RULE,
     ]
@@ -226,13 +227,13 @@ def _txt_types(view: StatView) -> list:
 
 
 def _txt_departments(view: StatView, names) -> list:
-    """Раздел «по отделениям (KOTD)»: отделения внутри типов стационара."""
+    """Раздел «по отделениям (KOTD/NOM)»: отделения внутри типов стационара."""
     out = ["",
-           "ПО ОТДЕЛЕНИЯМ (KOTD)",
+           "ПО ОТДЕЛЕНИЯМ (KOTD/NOM)",
            f"  {'отделение':<28} {'тип':<26} {'случаев':>8} {'сумма STOIM':>18} {'средняя':>14}"]
-    for (st, kotd), cs in sorted(view.by_kotd.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
+    for (st, dept), cs in sorted(view.by_dept.items(), key=lambda kv: (kv[0][0], kv[0][1].sort_key())):
         s = _total(cs)
-        out.append(f"  {kotd_name(kotd, names):<28} {st:<26} {len(cs):>8} "
+        out.append(f"  {dept_name(dept, names):<28} {st:<26} {len(cs):>8} "
                    f"{money(s):>18} {money(s / len(cs)):>14}")
     return out
 
@@ -267,9 +268,9 @@ def _txt_outcomes_by_dept(view: StatView, names) -> list:
                 f"{st.upper()} — случаев {len(t.cases)}, сумма {money(t.total)}",
                 "  по исходам (весь стационар):"]
         out += _txt_outcome_rows(_outcomes_by_count(_by_ishod(t.cases)), len(t.cases), "    ")
-        for kotd in sorted(t.by_kotd, key=lambda k: (k is None, k)):
-            cs_k = t.by_kotd[kotd]
-            out.append(f"  отделение {kotd_name(kotd, names)} — случаев {len(cs_k)}, "
+        for dept in sorted(t.by_dept, key=Dept.sort_key):
+            cs_k = t.by_dept[dept]
+            out.append(f"  отделение {dept_name(dept, names)} — случаев {len(cs_k)}, "
                        f"сумма {money(_total(cs_k))}:")
             out += _txt_outcome_rows(_outcomes_by_count(_by_ishod(cs_k)), len(cs_k), "      ")
     return out
@@ -278,7 +279,7 @@ def _txt_outcomes_by_dept(view: StatView, names) -> list:
 def _txt_type_table(st: str, t: TypeStat) -> list:
     """Главная таблица одного типа стационара: KMKB -> исходы, с итогом."""
     out = ["", _RULE,
-           f"{st.upper()}  (KOTD: {', '.join(map(str, t.kotds))})  —  "
+           f"{st.upper()}  (отделения: {_dept_codes(t.depts)})  —  "
            f"случаев: {len(t.cases)}, сумма: {money(t.total)}, "
            f"средняя: {money(t.total / len(t.cases))}",
            _RULE,
@@ -341,13 +342,14 @@ def _csv_rows(view: StatView) -> list:
     return rows
 
 
-def build_report(dbf_path, cases, deleted, has_fact, day_kotd, total_in_file, names=None):
+def build_report(dbf_path, cases, deleted, has_fact, day_depts, total_in_file, names=None):
     """Строит текстовый отчёт (список строк) и данные для CSV (список списков).
 
-    names — словарь названий отделений {код: название}; None -> встроенный KOTD_NAMES.
+    day_depts — множество Dept дневного стационара (для шапки отчёта).
+    names — словарь названий отделений {Dept: название}; None -> встроенный DEPT_NAMES.
     """
     view = prepare(cases, has_fact)
-    out = _txt_head(dbf_path, deleted, day_kotd, total_in_file)
+    out = _txt_head(dbf_path, deleted, day_depts, total_in_file)
     out += _txt_summary(view, has_fact)
     out += _txt_types(view)
     out += _txt_departments(view, names)
@@ -365,7 +367,7 @@ def _bar_cell(share_of_max, text) -> str:
     return f'<td class="num">{bar(share_of_max, text)}</td>'
 
 
-def _html_head(dbf_path, deleted, day_kotd, total_in_file) -> list:
+def _html_head(dbf_path, deleted, day_depts, total_in_file) -> list:
     """Заголовок и строка-подпись HTML-отчёта."""
     e = html.escape
     return [
@@ -373,7 +375,8 @@ def _html_head(dbf_path, deleted, day_kotd, total_in_file) -> list:
         f'<div class="meta">Сформировано {report_stamp(seconds=False)} · '
         f'записей в файле: {total_in_file}'
         + (f' (помечено удалёнными и исключено: {deleted})' if deleted else '')
-        + f' · дневной стационар — KOTD: {e(_day_list(day_kotd))}, круглосуточный — все остальные</div>',
+        + f' · дневной стационар — отделения (KOTD/NOM): {e(_dept_codes(day_depts))}, '
+          f'круглосуточный — все остальные</div>',
     ]
 
 
@@ -410,15 +413,15 @@ def _html_types(view: StatView) -> list:
 
 
 def _html_departments(view: StatView, names) -> list:
-    """Таблица «по отделениям (KOTD)» — по убыванию суммы STOIM."""
+    """Таблица «по отделениям (KOTD/NOM)» — по убыванию суммы STOIM."""
     e = html.escape
-    out = ['<h2>По отделениям (KOTD)</h2><table class="plain"><thead><tr>'
+    out = ['<h2>По отделениям (KOTD/NOM)</h2><table class="plain"><thead><tr>'
            '<th>отделение</th><th>тип</th><th class="num">случаев</th>'
            '<th class="num">средняя</th><th class="num">сумма STOIM (доля)</th></tr></thead><tbody>']
-    max_sum = max((_total(cs) for cs in view.by_kotd.values()), default=0)
-    for (st, kotd), cs in sorted(view.by_kotd.items(), key=lambda kv: -_total(kv[1])):
+    max_sum = max((_total(cs) for cs in view.by_dept.values()), default=0)
+    for (st, dept), cs in sorted(view.by_dept.items(), key=lambda kv: -_total(kv[1])):
         s = _total(cs)
-        out.append(f'<tr><td>{e(kotd_name(kotd, names))}</td><td>{e(st)}</td>'
+        out.append(f'<tr><td>{e(dept_name(dept, names))}</td><td>{e(st)}</td>'
                    f'<td class="num">{len(cs)}</td><td class="num">{money(s / len(cs))}</td>'
                    + _bar_cell(s / max_sum if max_sum else 0,
                           f"{money(s)} ({pct(s, view.total_sum).strip()})")
@@ -468,9 +471,9 @@ def _html_dept_table(st: str, t: TypeStat, names) -> list:
            f'<td class="num">100.0%</td><td></td><td></td>'
            f'<td class="num">{money(t.total)}</td></tr>']
     out += _html_outcome_rows(_outcomes_by_count(_by_ishod(t.cases)), len(t.cases), "ishod")
-    for kotd in sorted(t.by_kotd, key=lambda k: (k is None, k)):
-        cs_k = t.by_kotd[kotd]
-        out.append(f'<tr class="diag"><td><b>Отделение {e(kotd_name(kotd, names))}</b></td>'
+    for dept in sorted(t.by_dept, key=Dept.sort_key):
+        cs_k = t.by_dept[dept]
+        out.append(f'<tr class="diag"><td><b>Отделение {e(dept_name(dept, names))}</b></td>'
                    f'<td class="num">{len(cs_k)}</td>'
                    f'<td class="num">{pct(len(cs_k), len(t.cases))}</td>'
                    f'<td></td><td></td><td class="num">{money(_total(cs_k))}</td></tr>')
@@ -492,7 +495,7 @@ def _html_outcomes_by_dept(view: StatView, names) -> list:
 def _html_type_table(st: str, t: TypeStat) -> list:
     """Главная таблица одного типа стационара: KMKB -> исходы, с итогом."""
     e = html.escape
-    out = [f'<h2>{e(st)} (KOTD: {e(", ".join(map(str, t.kotds)))}) — случаев: {len(t.cases)}, '
+    out = [f'<h2>{e(st)} (отделения: {e(_dept_codes(t.depts))}) — случаев: {len(t.cases)}, '
            f'сумма: {money(t.total)}, средняя: {money(t.total / len(t.cases))}</h2>',
            '<table class="main"><thead><tr>'
            '<th>КМКБ / исход</th><th class="num">случаев</th><th class="num">средняя</th>'
@@ -535,14 +538,14 @@ def _html_main_tables(view: StatView) -> list:
     return out
 
 
-def build_html(dbf_path, cases, deleted, has_fact, day_kotd, total_in_file, names=None) -> str:
+def build_html(dbf_path, cases, deleted, has_fact, day_depts, total_in_file, names=None) -> str:
     """Строит самодостаточный HTML-отчёт (строка).
 
     Цифры те же, что в текстовом отчёте: обе формы читают один и тот же StatView.
-    names — словарь названий отделений {код: название}; None -> встроенный KOTD_NAMES.
+    names — словарь названий отделений {Dept: название}; None -> встроенный DEPT_NAMES.
     """
     view = prepare(cases, has_fact)
-    parts = _html_head(dbf_path, deleted, day_kotd, total_in_file)
+    parts = _html_head(dbf_path, deleted, day_depts, total_in_file)
     parts += _html_tiles(view, has_fact)
     parts += _html_types(view)
     parts += _html_departments(view, names)

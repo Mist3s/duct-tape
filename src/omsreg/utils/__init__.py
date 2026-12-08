@@ -15,15 +15,15 @@
 """
 
 __all__ = [
-    "DAY_KOTD_DEFAULT",
-    "KOTD_NAMES",
-    "format_kotd_names",
-    "parse_kotd_names",
+    "DAY_DEPTS_DEFAULT",
+    "DEPT_NAMES",
+    "format_dept_names",
+    "parse_dept_names",
 ]
 
 from omsreg.utils._shared.stat_common import (
-    DAY_KOTD_DEFAULT,
-    KOTD_NAMES,
-    format_kotd_names,
-    parse_kotd_names,
+    DAY_DEPTS_DEFAULT,
+    DEPT_NAMES,
+    format_dept_names,
+    parse_dept_names,
 )

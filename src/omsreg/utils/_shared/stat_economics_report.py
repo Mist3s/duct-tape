@@ -15,7 +15,7 @@ from typing import NamedTuple
 from omsreg.core import money
 from omsreg.core.format import report_stamp
 from omsreg.core.report_html import bar, page, tile
-from omsreg.utils._shared.stat_common import DAY_TYPE, ROUND_TYPE, group_by, kotd_name
+from omsreg.utils._shared.stat_common import DAY_TYPE, ROUND_TYPE, Dept, dept_name, group_by
 from omsreg.utils.stat_economics import (
     PREFIX_LABEL,
     SHORT_CASE_DAYS,
@@ -180,15 +180,15 @@ def _short_ksg(v: _View) -> list:
                   key=lambda k: (type_order(k["type"]), -k["short_lost"]))
 
 
-def _by_kotd(cases) -> dict:
-    """Случаи, разложенные по отделениям (KOTD)."""
-    return group_by(cases, lambda c: c["kotd"])
+def _by_dept(cases) -> dict:
+    """Случаи, разложенные по отделениям (KOTD/NOM)."""
+    return group_by(cases, lambda c: c["dept"])
 
 
 def _day_depts(cases) -> list:
     """Коды отделений дневного стационара, встретившиеся в файле (строками, по порядку)."""
-    return sorted(str(k) for k in {c["kotd"] for c in cases
-                                   if c["type"] == DAY_TYPE and c["kotd"] is not None})
+    depts = {c["dept"] for c in cases if c["type"] == DAY_TYPE and c["dept"].kotd is not None}
+    return [d.code for d in sorted(depts, key=Dept.sort_key)]
 
 
 def _kz_range(v: _View) -> tuple | None:
@@ -238,12 +238,12 @@ def _txt_main(v: _View, names) -> list:
     out = ["", "ГЛАВНОЕ"]
     ranked = [r for r in v.depts if r["per_day"]]
     if ranked:
-        out.append(f"  • Лучшая по доходности койка: {kotd_name(ranked[0]['kotd'], names)} — "
+        out.append(f"  • Лучшая по доходности койка: {dept_name(ranked[0]['dept'], names)} — "
                    f"{money(ranked[0]['per_day'])} ₽/койко-день.")
     if v.depts:
         worst = max(v.depts, key=lambda r: r["under"])
         if worst["under"]:
-            out.append(f"  • Больше всех недополучено: {kotd_name(worst['kotd'], names)} — "
+            out.append(f"  • Больше всех недополучено: {dept_name(worst['dept'], names)} — "
                        f"{money(worst['under'])} ₽ (полных {worst['full_pct']:.0f}%).")
     if v.has_kpr and v.total:
         out.append(f"  • Недополучено из-за сниженной оплаты {money(v.total_under)} ₽ "
@@ -278,7 +278,7 @@ def _txt_depts(v: _View, names) -> list:
                         "ср.дни", "% полн.", "недополуч."), _DEPT_W)]
     for r in v.depts:
         under = money(r["under"]) if r["under"] else "—"
-        out.append("  " + _row((kotd_name(r["kotd"], names), TYPE_SHORT[r["type"]], r["n"],
+        out.append("  " + _row((dept_name(r["dept"], names), TYPE_SHORT[r["type"]], r["n"],
                                 money(r["sum"]), _m(r["per_day"]), _d1(r["days"]),
                                 f"{r['full_pct']:.0f}%", under), _DEPT_W))
     return out
@@ -364,15 +364,15 @@ def _txt_ishod(v: _View, names) -> list:
         st_cases = [c for c in v.cases if c["type"] == st]
         if not st_cases:
             continue
-        by_k = _by_kotd(st_cases)
+        by_k = _by_dept(st_cases)
         out.append("")
         out.append(f"  {st}:")
         out += _txt_ishod_table(st_cases, "    ")
         if len(by_k) > 1:   # если отделение одно, таблица типа = таблице отделения — не дублируем
-            for kotd in sorted(by_k, key=lambda k: (k is None, str(k))):
+            for dept in sorted(by_k, key=Dept.sort_key):
                 out.append("")
-                out.append(f"    отделение {kotd_name(kotd, names)}:")
-                out += _txt_ishod_table(by_k[kotd], "      ")
+                out.append(f"    отделение {dept_name(dept, names)}:")
+                out += _txt_ishod_table(by_k[dept], "      ")
     return out
 
 
@@ -456,7 +456,7 @@ def _txt_method(dbf_path, v: _View) -> list:
     out.append("  • ₽/койко-день = вся оплата отделения ÷ все его койко-дни (характеризует оборот койки).")
     day_depts = _day_depts(v.cases)
     if day_depts:
-        out.append(f"  • Дневной/круглосуточный — по отделениям (KOTD): дневные — {', '.join(day_depts)}; "
+        out.append(f"  • Дневной/круглосуточный — по отделениям (KOTD/NOM): дневные — {', '.join(day_depts)}; "
                    "остальные — круглосуточные.")
     if v.has_full_model:
         bs = base_rates_by_type(v.cases)
@@ -506,7 +506,7 @@ def _html_tiles(v: _View, names) -> list:
             out.append(tile(f"{money(v.reserve)} ₽",
                             f"реально вернуть длительностью (+{v.reserve / v.total * 100:.1f}%)", "good"))
     if v.depts and v.depts[0]["per_day"]:
-        out.append(tile(e(kotd_name(v.depts[0]["kotd"], names)),
+        out.append(tile(e(dept_name(v.depts[0]["dept"], names)),
                         f'лучшая койка · {money(v.depts[0]["per_day"])} ₽/день'))
     out.append('</div>')
     return out
@@ -550,7 +550,7 @@ def _html_depts(v: _View, names) -> list:
         # полоса доходности койки: доля от лучшего отделения, ширина без дробной части
         pd_bar = bar((r["per_day"] or 0) / maxpd if maxpd else 0, _m(r["per_day"]), digits=0)
         under = money(r["under"]) if r["under"] else ""
-        out.append(f'<tr><td>{e(kotd_name(r["kotd"], names))}</td><td>{e(TYPE_SHORT[r["type"]])}</td>'
+        out.append(f'<tr><td>{e(dept_name(r["dept"], names))}</td><td>{e(TYPE_SHORT[r["type"]])}</td>'
                    f'<td class="num">{r["n"]}</td><td class="num">{money(r["sum"])}</td>'
                    f'<td class="num">{pd_bar}</td><td class="num">{_d1(r["days"])}</td>'
                    f'<td class="num {_full_pct_cls(r["full_pct"])}">{r["full_pct"]:.0f}%</td>'
@@ -651,13 +651,13 @@ def _html_ishod(v: _View, names) -> list:
         st_cases = [c for c in v.cases if c["type"] == st]
         if not st_cases:
             continue
-        by_k = _by_kotd(st_cases)
+        by_k = _by_dept(st_cases)
         out.append(f'<h3 {_H3_GAP}>{e(st)}</h3>')
         out += _html_ishod_table(st_cases)
         if len(by_k) > 1:   # одно отделение — таблица типа совпадает с отделением, не дублируем
-            for kotd in sorted(by_k, key=lambda k: (k is None, str(k))):
-                out.append(f'<h4 {_H4}>отделение {e(kotd_name(kotd, names))}</h4>')
-                out += _html_ishod_table(by_k[kotd])
+            for dept in sorted(by_k, key=Dept.sort_key):
+                out.append(f'<h4 {_H4}>отделение {e(dept_name(dept, names))}</h4>')
+                out += _html_ishod_table(by_k[dept])
     return out
 
 
@@ -754,7 +754,7 @@ def _html_method(dbf_path, v: _View) -> list:
     out.append('<li>₽/койко-день = вся оплата отделения ÷ все его койко-дни (оборот койки).</li>')
     day_depts = _day_depts(v.cases)
     if day_depts:
-        out.append(f'<li>Дневной/круглосуточный — по отделениям (KOTD): дневные — {e(", ".join(day_depts))}; '
+        out.append(f'<li>Дневной/круглосуточный — по отделениям (KOTD/NOM): дневные — {e(", ".join(day_depts))}; '
                    'остальные — круглосуточные.</li>')
     out.append(f'<li>Источник данных: {e(dbf_path.name)}.</li>')
     out.append('</ul>')
